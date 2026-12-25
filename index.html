@@ -118,7 +118,7 @@ const h12=m=>((Math.floor(m/60)%12)||12)+":"+String(m%60).padStart(2,"0")+(m<720
 function blocks(){const L=typeof H.bloques==="string"?H.bloques:CONFIG.horario.bloques;let seg=0,fin=null;return L.split(",").map(x=>x.trim().split("-")).filter(x=>x.length===2&&x.every(y=>/^\d\d:\d\d$/.test(y))).map(([a,b])=>[min(a),min(b)-min(a)]).filter(x=>x[1]>0).sort((a,b)=>a[0]-b[0]).map(([a,l])=>{if(fin!==null&&a>fin)seg++;fin=a+l;return[a,l,seg]})}
 const cerrado=w=>w===3||H.closedDays.includes(w);
 // El servicio largo ocupa también el bloque siguiente; no cruza el descanso ni el cierre
-function free(k,a,len,c){const end=a+len,last=blocks().filter(b=>b[2]===c).pop();return end<=last[0]+last[1]&&!db.citas.some(x=>x.k===k&&a<x.i+x.dur&&end>x.i)&&!db.bloqueos.some(x=>{const m=+x.slice(11);return x.startsWith(k+" ")&&a<=m&&end>m})}
+function free(k,a,len,c){if(db.bloqueos.includes(k))return false;const end=a+len,last=blocks().filter(b=>b[2]===c).pop();return end<=last[0]+last[1]&&!db.citas.some(x=>x.k===k&&a<x.i+x.dur&&end>x.i)&&!db.bloqueos.some(x=>{const m=+x.slice(11);return x.startsWith(k+" ")&&a<=m&&end>m})}
 function days(){const d=new Date(hoy()+"T12:00:00Z");return Array.from({length:14},()=>{d.setUTCDate(d.getUTCDate()+1);const k=d.toISOString().slice(0,10);return{k,off:cerrado(d.getUTCDay())||CONFIG.fechasCerradas.includes(k)||db.bloqueos.includes(k),t:d.toLocaleDateString("es-MX",{weekday:"short",day:"numeric",month:"short",timeZone:"UTC"})}})}
 const horarioTexto=()=>{const b=blocks(),n=["domingo","lunes","martes","miércoles","jueves","viernes","sábado"],u=b[b.length-1];return "Cerrado: "+n.filter((x,i)=>cerrado(i)).join(", ")+(u?`. De ${h12(b[0][0])} a ${h12(u[0]+u[1])}`:"")+", solo con cita."};
 const durTxt=m=>m<60?m+" min":"1 h"+(m>60?" "+(m-60)+" min":"");
@@ -141,7 +141,7 @@ if(clabeOk(PAGO.clabe))fila("CLABE",PAGO.clabe);else box.append(el("p","La CLABE
 fila("número de cuenta",PAGO.cuenta);box.append(el("p","Manda tu comprobante por WhatsApp. Alonso confirma tu pago."),aviso);return box}};
 function book(st={}){if(st.p===undefined&&typeof DB!=="undefined"&&DB)DB.from("settings").select("*").then(r=>(r.data||[]).forEach(x=>{if(x.clave==="ajustes"){Object.assign(H,x.valor_json.horario);$("#horario").textContent=horarioTexto()}if(x.clave==="bloqueos")db.bloqueos=x.valor_json}));const p=CONFIG.paquetes[st.p],head=el("h2","Reservar cita");
 if(!p||!st.next){const corte=select("Tipo de corte",CONFIG.haircutTypes,st.corte),vol=select("Volumen de cabello",["Mucho","Poco"],st.vol),cap=(t,c)=>{const l=el("label",t);l.append(c);return l},pick={img:st.img||"",foto:!!st.foto};
-const g=el("div","","pk");CONFIG.paquetes.forEach((x,i)=>{const a=el("article",`<h3>${x[0]}</h3><b>$${x[1]}</b><ul>${x[3].map(y=>`<li>${y}</li>`).join("")}</ul>`);a.append(btn("Elegir",()=>book({p:i,next:1,corte:corte.value,vol:vol.value,...pick})));g.append(a)});
+const g=el("div","","pk");CONFIG.paquetes.forEach((x,i)=>{const a=el("article",`<h3>${x[0]}</h3><b>$${x[1]}</b><ul>${x[3].map(y=>`<li>${y}</li>`).join("")}</ul>`);a.append(btn("Elegir",async e=>{const b=e.currentTarget;b.disabled=true;b.textContent="Cargando…";try{await DataStore.getBookedSlots()}catch(x){b.textContent="Sin conexión, reintenta";b.disabled=false;return}book({p:i,next:1,corte:corte.value,vol:vol.value,...pick})}));g.append(a)});
 show(head,el("p","1 · Personaliza y elige paquete","mono"),cap("Tipo de corte",corte),cap("Volumen de cabello",vol),picker(pick),g);return}
 const ds=days(),d=ds.find(x=>x.k===st.k),dr=el("div","","row");ds.forEach(x=>{const b=btn(x.t,async()=>{b.textContent="Cargando…";b.disabled=true;try{await DataStore.getBookedSlots(x.k)}catch(e){b.textContent="Sin conexión, reintenta";b.disabled=false;return}book({...st,k:x.k,i:null})},x.k===st.k);b.disabled=x.off;dr.append(b)});
 const nodes=[head,el("p",`${p[0]} · $${p[1]}`),btn("← Cambiar paquete",()=>book({...st,next:0})),el("p","2 · Fecha y bloque (desde mañana)","mono"),dr,el("small","Horario sujeto a confirmación por WhatsApp.")];
@@ -211,6 +211,9 @@ c.replaceChildren(btn("×",()=>c.hidden=true,undefined,"cx"),el("b","Alonso Barb
 async function preguntarIA(message,context){const ac=new AbortController(),t=setTimeout(()=>ac.abort(),9000);
 try{const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message,history:hist.slice(-6),context}),signal:ac.signal});if(!r.ok)throw 0;const d=await r.json();if(!d.reply)throw 0;return d.reply}finally{clearTimeout(t)}}
 async function acceso(){if(isAuthLoading){show(el("h2","Un momento"),el("div","","skel"));await DB.auth.getSession();isAuthLoading=false}if(WANT){const m=field("Correo","email"),c=field("Contraseña","password"),e=el("p");show(el("h2","Acceso barbero"),m,c,btn("Entrar",async()=>{e.textContent="Cargando…";try{need();ok(await DB.auth.signInWithPassword({email:m.value,password:c.value}));await DataStore.listMembers();scan()}catch(x){e.textContent="No se pudo entrar."}},undefined,"gold"),e);return}const i=field("PIN","password"),err=el("p");show(el("h2","Acceso barbero"),i,btn("Entrar",()=>i.value===CONFIG.pin?scan():err.textContent="PIN incorrecto.",undefined,"gold"),err)}
+let esperaPanel;
+function panelVivo(){clearTimeout(esperaPanel);esperaPanel=setTimeout(async()=>{const abierto=()=>dlg.open&&[...B.querySelectorAll("h2")].some(t=>t.textContent==="Panel de Alonso");if(!abierto())return;try{await DataStore.listMembers()}catch(e){return}if(!abierto())return;
+const ab=[...B.querySelectorAll("details")].map(d=>d.open),v=[...B.querySelectorAll("input,select")].map(i=>i.value),y=dlg.scrollTop;panel();B.querySelectorAll("details").forEach((d,n)=>d.open=ab[n]);B.querySelectorAll("input,select").forEach((i,n)=>{if(v[n]!==undefined)i.value=v[n]});const bus=B.querySelector('input[aria-label^="Buscar"]');if(bus&&bus.oninput)bus.oninput();dlg.scrollTop=y},300)}
 function panel(msg){const n=[el("h2","Panel de Alonso"),el("p",msg||(DB?"Conectado a Supabase":"Modo local: solo este dispositivo"),"mono")];
 const h=t=>n.push(el("h3",t));
 h("Sumar visita");const q=field("WhatsApp, ID o texto del QR");const find=()=>{const v=q.value.trim().toUpperCase(),id=(v.match(/ABV-[0-9A-F]{4,6}/)||[])[0];return Object.values(clientes).find(u=>u.id===id||u.telefono===norm(v))};
@@ -235,9 +238,9 @@ all(".wa").forEach(a=>{a.href=waLink();if(!a.classList.contains("icon"))a.textCo
 all(".ig").forEach(a=>{a.href="https://instagram.com/"+CONFIG.ig;a.textContent="Instagram: @"+CONFIG.ig});
 all(".book").forEach(b=>b.onclick=()=>book());all(".fam").forEach(b=>b.onclick=()=>join());$("#club").onclick=()=>join();$("#bot").onclick=()=>bot();$("#admin").onclick=acceso;
 function recargar(){const g=DataStore.get("abv-v4",db);db.citas=g.citas;db.bloqueos=g.bloqueos}
-let refrescando=false;
-async function refrescar(){if(!paso2||!paso2.k||!dlg.open||isSubmitting||refrescando||document.hidden)return;refrescando=true;const st=paso2;
-try{await DataStore.getBookedSlots(st.k);if(paso2===st){const v=[...B.querySelectorAll("input")].map(i=>i.value),y=dlg.scrollTop;book(st);const nuevos=B.querySelectorAll("input");if(nuevos.length===v.length)nuevos.forEach((i,n)=>i.value=v[n]);else if(st.i!=null&&(st.i=null,true))B.append(el("p","Ese horario acaba de ser apartado. Elige otro bloque disponible.","badge"));dlg.scrollTop=y}}catch(e){}refrescando=false}
+let refrescando=false,pendiente=false;
+async function refrescar(){if(!paso2||!dlg.open||isSubmitting||document.hidden)return;if(refrescando){pendiente=true;return}refrescando=true;const st=paso2;
+try{await DataStore.getBookedSlots(st.k);if(paso2===st){const v=[...B.querySelectorAll("input")].map(i=>i.value),y=dlg.scrollTop;book(st);const nuevos=B.querySelectorAll("input");if(nuevos.length===v.length)nuevos.forEach((i,n)=>i.value=v[n]);else if(st.i!=null&&(st.i=null,true))B.append(el("p","Ese horario acaba de ser apartado. Elige otro bloque disponible.","badge"));dlg.scrollTop=y}}catch(e){console.warn("Horarios:",e.message)}refrescando=false;if(pendiente){pendiente=false;refrescar()}}
 addEventListener("focus",refrescar);document.addEventListener("visibilitychange",refrescar);
 async function sumar(u){const dia=x=>new Intl.DateTimeFormat("en-CA",{timeZone:"America/Mexico_City"}).format(new Date(x));if(u.historialVisitas.some(x=>dia(x)===hoy()))return u.nombre+": su visita de hoy ya estaba registrada.";try{await DataStore.logVisit(u)}catch(e){return "No se guardó la visita."}updateNav();const s=sellos(u),g=premios().find(p=>p[0]===s);return `✓ Corte registrado a ${u.nombre} · Ahora lleva ${s}/10`+(g?` · ¡Desbloqueó ${g[1]}!`:"")}
 function scan(){const caja=el("div"),msg=el("p","Apunta al QR del cliente.","badge");caja.id="scan";show(el("h2","Escáner"),caja,msg,btn("Ir al panel",()=>panel()));
@@ -259,13 +262,15 @@ async restoreSession(){if(!sesion)return;const m=await this.getMemberByPhone(ses
 async logVisit(u){need();if(DB){const r=await DB.from("visits").insert({member_id:u.id});if(r.error)throw r.error}u.historialVisitas.push(new Date().toISOString());u.visitas++;saveC()},
 async listMembers(){need();if(!DB)return;const m=ok(await DB.from("members").select("*")),v=ok(await DB.from("visits").select("member_id,fecha,hora").order("fecha"));m.forEach(x=>{x.historial=v.filter(y=>y.member_id===x.id).map(y=>y.fecha+"T"+y.hora.slice(0,8)+"-06:00");clientes[x.telefono]=toMember(x)});saveC();
 db.citas=ok(await DB.from("bookings").select("*").gte("fecha",hoy())).map(x=>({id:x.id,k:x.fecha,i:x.bloque,dur:x.duracion,s:x.paquete,p:x.precio,n:x.nombre,m:x.telefono}));save()},
-async getBookedSlots(k){need();if(!DB){recargar();return}const r=ok(await DB.rpc("booked_slots",{p_fecha:k}));db.citas=db.citas.filter(c=>c.k!==k).concat(r.map(x=>({k,i:x.bloque,dur:x.duracion})))},
+async getBookedSlots(k){need();if(!DB){recargar();return}await sincronizarAjustes();if(!k)return;const r=ok(await DB.rpc("booked_slots",{p_fecha:k}));db.citas=db.citas.filter(c=>c.k!==k).concat(r.map(x=>({k,i:x.bloque,dur:x.duracion})))},
 async createBooking(c,x){need();if(new Date(c.k+"T12:00:00Z").getUTCDay()===3)throw{code:"23505"};const choca=()=>db.citas.some(y=>y.k===c.k&&c.i<y.i+y.dur&&c.i+c.dur>y.i)||db.bloqueos.some(b=>b===c.k||(b.startsWith(c.k+" ")&&c.i<=+b.slice(11)&&c.i+c.dur>+b.slice(11)));
 const apartar=async()=>{await this.getBookedSlots(c.k);if(choca())throw{code:"23505"};if(DB){const r=await DB.from("bookings").insert({fecha:c.k,bloque:c.i,duracion:c.dur,paquete:c.s,precio:c.p,tipo_corte:x.corte,volumen:x.vol,foto_referencia:!!x.foto,nombre:c.n,telefono:c.m});if(r.error)throw r.error}db.citas.push(c);save()};
 return navigator.locks?navigator.locks.request("abv-cita",apartar):apartar()},
 async saveSettings(clave,v){need();if(DB)ok(await DB.from("settings").upsert({clave,valor_json:v}));this.set(clave==="ajustes"?"abv-ajustes":"abv-"+clave,v)}
 });
-if(DB)(async()=>{try{ok(await DB.from("settings").select("*")).forEach(r=>{if(r.clave==="ajustes"){const a=r.valor_json;Object.assign(H,a.horario);Object.assign(R,a.reco);if(a.aviso!==undefined){$("#ban span").textContent=a.aviso;$("#ban").hidden=!a.aviso}$("#horario").textContent=horarioTexto();reco()}if(r.clave==="bloqueos")db.bloqueos=r.valor_json});await DataStore.restoreSession()}catch(e){console.warn("Supabase:",e.message)}})();
+async function sincronizarAjustes(){if(!DB)return;const filas=ok(await DB.from("settings").select("*"));let bloqueos=[];
+filas.forEach(r=>{if(r.clave==="bloqueos")bloqueos=r.valor_json||[];if(r.clave==="ajustes"){const a=r.valor_json;Object.assign(H,a.horario);Object.assign(R,a.reco);if(a.aviso!==undefined){$("#ban span").textContent=a.aviso;$("#ban").hidden=!a.aviso}$("#horario").textContent=horarioTexto();reco()}});db.bloqueos=bloqueos}
+if(DB)(async()=>{try{await sincronizarAjustes();await DataStore.restoreSession()}catch(e){console.warn("Supabase:",e.message)}})();
 updateNav();
 $("#horario").textContent=horarioTexto();
 reco();
@@ -275,6 +280,7 @@ photos();
 let isAuthLoading=!!DB,authSession=null,canal=null,authSub=null;
 if(DB){authSub=DB.auth.onAuthStateChange((e,x)=>{authSession=x}).data.subscription;
 DB.auth.getSession().then(r=>{authSession=r.data.session}).finally(()=>isAuthLoading=false);
-canal=DB.channel("abv-agenda").on("postgres_changes",{event:"*",schema:"public",table:"agenda_cambios"},()=>refrescar()).on("postgres_changes",{event:"*",schema:"public",table:"bookings"},()=>refrescar()).subscribe();
+canal=DB.channel("abv-agenda").on("postgres_changes",{event:"*",schema:"public",table:"agenda_cambios"},()=>refrescar()).on("postgres_changes",{event:"*",schema:"public",table:"bookings"},()=>{refrescar();panelVivo()}).on("postgres_changes",{event:"*",schema:"public",table:"members"},()=>panelVivo()).on("postgres_changes",{event:"*",schema:"public",table:"settings"},()=>{sincronizarAjustes().then(()=>{refrescar();panelVivo()}).catch(()=>{})}).subscribe(e=>{if(e==="SUBSCRIBED")refrescar()});
+setInterval(refrescar,15000);
 addEventListener("pagehide",e=>{if(e.persisted)return;authSub.unsubscribe();DB.removeChannel(canal)})}
 </script></body></html>
