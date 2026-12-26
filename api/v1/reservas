@@ -1,0 +1,50 @@
+// Servidor madre: GET ?fecha=AAAA-MM-DD (ocupados) y POST (apartar)
+const PAQUETES = {
+  "Solo corte": [150, 50], "Corte y ceja": [170, 50],
+  "Corte, ceja y doble mascarilla (exceso de sebo)": [200, 60], "Corte, ceja y barba": [259, 60],
+  "Corte, ceja, barba y mascarilla": [269, 70], "VIP sin barba": [399, 90], "VIP con barba": [450, 90]
+};
+const BLOQUES = [760, 810, 860, 920, 1010, 1060, 1110, 1170]; // 12:40 PM a 7:30 PM
+
+async function supa(ruta, opciones = {}) {
+  const url = process.env.SUPABASE_URL, key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) throw new Error("Faltan variables de entorno");
+  const headers = { apikey: key, "Content-Type": "application/json" };
+  if (key.startsWith("eyJ")) headers.Authorization = "Bearer " + key;
+  const r = await fetch(url + "/rest/v1/" + ruta, { ...opciones, headers, cache: "no-store" });
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw Object.assign(new Error(data?.message || "Error de base de datos"), { code: data?.code });
+  return data;
+}
+
+module.exports = async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+  try {
+    if (req.method === "GET") {
+      const fecha = String(req.query.fecha || "");
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return res.status(400).json({ error: "Fecha inválida" });
+      const ocupados = await supa(`bookings?select=bloque,duracion&fecha=eq.${fecha}`);
+      const s = await supa("settings?select=valor_json&clave=eq.bloqueos");
+      const bloqueos = (s[0]?.valor_json || []).filter(b => b === fecha || b.startsWith(fecha + " "));
+      return res.status(200).json({ fecha, ocupados, bloqueos });
+    }
+    if (req.method === "POST") {
+      const { fecha, bloque, paquete, nombre, telefono } = req.body || {};
+      const p = Object.hasOwn(PAQUETES, paquete) ? PAQUETES[paquete] : null;
+      const tel = String(telefono || "").replace(/\D/g, "").slice(-10);
+      const nom = String(nombre || "").trim().slice(0, 60);
+      if (!p || !BLOQUES.includes(bloque) || !/^\d{4}-\d{2}-\d{2}$/.test(fecha) || nom.length < 2 || tel.length !== 10)
+        return res.status(400).json({ error: "Datos incompletos o inválidos" });
+      const id = await supa("rpc/reservar_asiento", { method: "POST", body: JSON.stringify({
+        p_fecha: fecha, p_bloque: bloque, p_duracion: p[1], p_paquete: paquete, p_precio: p[0], p_nombre: nom, p_tel: tel }) });
+      return res.status(201).json({ ok: true, id });
+    }
+    res.setHeader("Allow", "GET, POST");
+    return res.status(405).json({ error: "Método no permitido" });
+  } catch (e) {
+    if (e.code === "23505") return res.status(409).json({ error: "Ese horario acaba de ser apartado. Elige otro." });
+    if (e.code === "22023") return res.status(400).json({ error: "Esa fecha no está disponible." });
+    console.error(e.message);
+    return res.status(500).json({ error: "No pudimos conectar. Intenta de nuevo." });
+  }
+};
